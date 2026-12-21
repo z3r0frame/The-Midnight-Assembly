@@ -30,13 +30,30 @@ def conformal_quantile(scores: list[float], alpha: float) -> float:
     return ordered[max(k - 1, 0)]
 
 
+def min_calibration_samples(target_fpr: float) -> int:
+    """Smallest benign calibration sample that can certify ``target_fpr``."""
+    if not 0.0 < target_fpr < 1.0:
+        raise ValueError("target_fpr must be in (0, 1)")
+    return math.ceil((1.0 - target_fpr) / target_fpr)
+
+
 def threshold_for_fpr(benign_scores: list[float], target_fpr: float = 0.05) -> float:
-    """Threshold whose benign exceedance rate is about ``target_fpr``."""
+    """Threshold for strict ``score > threshold`` detection at ``target_fpr``.
+
+    Uses the finite-sample conformal order statistic. When the sample is too
+    small to certify the target rate, the threshold is placed strictly above
+    the maximum benign score, so no calibration alarm is kept as a detection.
+    """
     if not benign_scores:
         raise ValueError("benign_scores must not be empty")
     if not 0.0 < target_fpr < 1.0:
         raise ValueError("target_fpr must be in (0, 1)")
-    return conformal_quantile(benign_scores, target_fpr)
+    ordered = sorted(benign_scores)
+    n = len(ordered)
+    k = math.ceil((n + 1) * (1.0 - target_fpr))
+    if k > n:
+        return math.nextafter(ordered[-1], math.inf)
+    return ordered[k - 1]
 
 
 def attack_detection_power(

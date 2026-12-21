@@ -35,6 +35,11 @@ def run_demo(seed: int, as_json: bool) -> int:
 
     print(f"LiquidSecure demo (seed={seed})")
     print(f"Events: {len(scenario.events)} | Alerts: {len(scenario.alerts)} | Threshold: {engine.threshold:.4f}")
+    if not engine.calibration_adequate:
+        print(
+            f"Warning: only {engine.calibration_samples} benign incident score(s) for calibration; "
+            "the target false-positive rate needs more benign history."
+        )
     print("Metrics:")
     for key, value in metrics.items():
         if isinstance(value, float):

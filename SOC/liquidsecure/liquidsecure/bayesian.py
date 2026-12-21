@@ -18,6 +18,9 @@ from .dependence import clamp_probability
 
 MAX_EXACT_NODES = 14
 DEFAULT_SAMPLES = 6000
+# Bounds limit damage from wrong or poisoned analyst feedback.
+MIN_SENSITIVITY = 0.05
+MAX_FALSE_POSITIVE = 0.5
 
 
 @dataclass(frozen=True)
@@ -229,8 +232,8 @@ class SensorReliabilityTracker:
         false_positive = (prior.false_positive * s + bucket["false_state_alerts"]) / (s + n_false)
         return SensorModel(
             name=prior.name,
-            sensitivity=min(1.0, max(1e-6, sensitivity)),
-            false_positive=min(0.999999, max(0.0, false_positive)),
+            sensitivity=min(1.0, max(MIN_SENSITIVITY, sensitivity)),
+            false_positive=min(MAX_FALSE_POSITIVE, max(0.0, false_positive)),
         )
 
     def models(self) -> dict[str, SensorModel]:

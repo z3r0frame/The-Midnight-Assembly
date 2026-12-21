@@ -110,6 +110,34 @@ graph neural networks on most DARPA datasets, runs real-time on CPU, and uses
 less memory. LiquidSecure therefore stays dependency-free and simple, and
 invests in calibration, granularity, and uncertainty instead of model size.
 
+## Validation tests and fixes applied
+
+The validation tests in `tests/test_research_validation.py` follow evaluation
+practice from the security literature:
+
+- **Held-out calibration.** Calibrate on one synthetic environment and test
+  false-positive rate on other seeds (CROSS-TRACE, 2026; Bilot et al., 2025).
+  Two fixes came from this test: the detection rule is now strict
+  `score > threshold`, and when the benign calibration sample is smaller than
+  `ceil((1 - target_fpr) / target_fpr)` the threshold sits strictly above the
+  maximum benign score and the CLI prints a warning. Before the fix, the
+  held-out false-positive rate was 25% against a 5% target.
+- **Non-mutating calibration.** `calibrate` now scores events without
+  learning. Before the fix, calibration doubled the learned transition counts.
+  It also no longer moves the drift detector.
+- **Missed-alert degradation.** Dropping an alert lowers risk and widens the
+  interval; a single weak alert stays in the verification queue.
+- **Evasion tests.** Delayed stages (48 hours), injected noise alerts inside
+  the incident component, and renamed hosts/entities do not break detection.
+  This mirrors evasion tests such as mimicry attacks (NDSS 2023), SIEM rule
+  evasion (AMIDES, USENIX Security 2024), and StealthCup.
+- **Provenance-free verification.** A cluster with no provenance support is
+  now flagged `needs_verification` and explained in the incident.
+- **Poisoning bounds.** Sensor reliability feedback is clipped:
+  sensitivity >= 0.05 and false-positive rate <= 0.5. Mass wrong feedback
+  cannot collapse or explode a sensor model.
+- **Scale check.** 5,000 events fit and analyze inside the test budget.
+
 ## Known limits of LiquidSecure
 
 - The synthetic lab data is small; results do not prove field performance.

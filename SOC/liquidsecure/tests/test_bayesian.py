@@ -1,6 +1,8 @@
 import unittest
 
 from liquidsecure.bayesian import (
+    MAX_FALSE_POSITIVE,
+    MIN_SENSITIVITY,
     BayesianAttackGraph,
     NoisyOrNode,
     SensorEvidence,
@@ -114,12 +116,22 @@ class SensorReliabilityTrackerTests(unittest.TestCase):
         self.assertLess(model.sensitivity, 0.5)
         self.assertAlmostEqual(model.sensitivity, (0.9 * 2.0) / (2.0 + 10.0))
 
-    def test_feedback_raises_false_positive_rate(self):
+    def test_feedback_raises_false_positive_rate_but_is_bounded(self):
         priors = {"net": SensorModel("net", sensitivity=0.8, false_positive=0.05)}
         tracker = SensorReliabilityTracker(priors, prior_strength=1.0)
         for _ in range(5):
             tracker.record("net", alert_fired=True, state_was_true=False)
-        self.assertGreater(tracker.model("net").false_positive, 0.5)
+        self.assertAlmostEqual(tracker.model("net").false_positive, MAX_FALSE_POSITIVE)
+
+    def test_feedback_cannot_push_sensor_to_degenerate_values(self):
+        priors = {"edr": SensorModel("edr", sensitivity=0.9, false_positive=0.05)}
+        tracker = SensorReliabilityTracker(priors, prior_strength=2.0)
+        for _ in range(500):
+            tracker.record("edr", alert_fired=False, state_was_true=True)
+            tracker.record("edr", alert_fired=True, state_was_true=False)
+        model = tracker.model("edr")
+        self.assertGreaterEqual(model.sensitivity, MIN_SENSITIVITY)
+        self.assertLessEqual(model.false_positive, MAX_FALSE_POSITIVE)
 
     def test_unknown_sensor_raises(self):
         tracker = SensorReliabilityTracker({})

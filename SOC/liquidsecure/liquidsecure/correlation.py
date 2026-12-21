@@ -230,6 +230,9 @@ class IncidentCorrelator:
         )
 
         nodes = graph.compact_chain(sorted(seed_nodes), max_nodes=self.max_chain_nodes)
+        if not nodes:
+            needs_verification = True
+            explanation.append("No provenance support: alerts grouped by host only")
         marginal_evidence = [f"{stage}:{rule}" for _delta, stage, rule in marginal]
 
         return Incident(

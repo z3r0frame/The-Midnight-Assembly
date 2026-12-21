@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .bayesian import SensorModel, SensorReliabilityTracker
-from .calibration import threshold_for_fpr
+from .calibration import min_calibration_samples, threshold_for_fpr
 from .correlation import DEFAULT_SENSOR_MODELS, IncidentCorrelator
 from .drift import PageHinkleyDetector
 from .provenance import ProvenanceGraph
@@ -48,6 +48,12 @@ class LiquidSecureEngine:
         self.sensor_tracker = SensorReliabilityTracker(self.config.sensor_models)
         self.drift = PageHinkleyDetector()
         self.threshold: float | None = None
+        self.calibration_samples: int = 0
+
+    @property
+    def calibration_adequate(self) -> bool:
+        """True when the benign calibration sample can certify the target FPR."""
+        return self.calibration_samples >= min_calibration_samples(self.config.target_fpr)
 
     def fit(self, events: list[Event]) -> None:
         """Learn endpoint state models from benign events."""
@@ -55,20 +61,33 @@ class LiquidSecureEngine:
             self.state.observe(event)
 
     def calibrate(self, benign_events: list[Event], benign_alerts: list[Alert]) -> float:
-        """Set the detection threshold from benign incident risk scores."""
-        result = self.analyze(benign_events, benign_alerts)
+        """Set the detection threshold from benign incident risk scores.
+
+        Calibration scores events without learning, so the fitted state model
+        and the drift monitor do not change during threshold selection.
+        """
+        result = self.analyze(benign_events, benign_alerts, update_models=False)
         scores = [incident.risk_score for incident in result.incidents]
+        self.calibration_samples = len(scores)
         self.threshold = threshold_for_fpr(scores, self.config.target_fpr) if scores else 0.0
         self._apply_threshold(result.incidents)
         return self.threshold
 
-    def analyze(self, events: list[Event], alerts: list[Alert]) -> AnalysisResult:
+    def analyze(
+        self,
+        events: list[Event],
+        alerts: list[Alert],
+        update_models: bool = True,
+    ) -> AnalysisResult:
         ordered = sorted(events, key=lambda item: item.ts)
         graph = ProvenanceGraph()
         observations: list[StateObservation] = []
         for event in ordered:
             graph.add_event(event)
-            observations.append(self.state.observe(event))
+            if update_models:
+                observations.append(self.state.observe(event))
+            else:
+                observations.append(self.state.score(event))
         incidents = self.correlator.correlate(alerts, graph, observations)
         self._apply_threshold(incidents)
         mean_anomaly = (
@@ -76,7 +95,7 @@ class LiquidSecureEngine:
             if observations
             else 0.0
         )
-        drift_detected = self.drift.update(mean_anomaly)
+        drift_detected = self.drift.update(mean_anomaly) if update_models else self.drift.drift_detected
         return AnalysisResult(
             incidents=incidents,
             state_observations=observations,
@@ -91,7 +110,7 @@ class LiquidSecureEngine:
                 incident.detected = incident.risk_score > 0.0
             return
         for incident in incidents:
-            incident.detected = incident.risk_score >= self.threshold
+            incident.detected = incident.risk_score > self.threshold
 
     def record_feedback(self, sensor: str, alert_fired: bool, state_was_true: bool) -> SensorModel:
         """Blend analyst feedback into a sensor reliability model."""

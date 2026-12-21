@@ -70,7 +70,7 @@ for incident in result.incidents[:3]:
 | Hidden-state parameters drift | `drift.PageHinkleyDetector` flags shift; `MarkovStateModel` supports a forgetting factor; `HostStateFilter.blend_transitions` re-estimates transitions |
 | Fixed, arbitrary thresholds | `calibration.conformal_quantile` and `threshold_for_fpr` calibrate thresholds from benign scores only |
 | Alert correlation by time window is easy to evade | Incidents are grouped by provenance connectivity and scored with kill-chain stage order; `hypothesize_missing_steps` flags gaps |
-| Sensor errors and missed alerts | Local observation model (`SensorEvidence`) and `SensorReliabilityTracker` feedback |
+| Sensor errors and missed alerts | Local observation model (`SensorEvidence`) and `SensorReliabilityTracker` feedback with bounded sensitivity and false-positive values |
 | Graph-level alerts bury analysts | Compact chains capped at 100 nodes and per-stage evidence explanations |
 | Complex models can hide weak rigor | Threshold-free `attack_detection_power` and run-to-run stability stats from `evaluation.py` |
 
@@ -78,7 +78,17 @@ See `docs/RESEARCH.md` for the source papers and the reasoning behind each choic
 
 ## Evaluation
 
-The synthetic scenario contains two real multi-stage campaigns, plus benign triggers and a failed attempt. The demo prints campaign recall, incident precision, threshold-free detection power (ADP), mean uncertainty width, and verification queue size. `benchmark` repeats the run across seeds and reports mean and standard deviation, so model instability is visible.
+The synthetic scenario contains two multi-stage campaigns, plus benign triggers and a failed attempt. The demo prints campaign recall, incident precision, threshold-free detection power (ADP), mean uncertainty width, and verification queue size. `benchmark` repeats the run across seeds and reports mean and standard deviation, so model instability is visible.
+
+The test suite follows research-based validation practice:
+
+- **Held-out calibration transfer:** fit and calibrate on one synthetic environment, then check the false-positive rate on other seeds. The threshold uses a strict `score > threshold` rule. When the benign calibration sample is too small to certify the target rate (`min_calibration_samples`), the threshold is placed strictly above the maximum benign score and the demo prints a warning.
+- **Non-mutating calibration:** calibration scores events without learning, so the fitted state model and drift monitor do not change during threshold selection.
+- **Missed-alert degradation:** removing a stage alert lowers risk and widens the probability interval. One weak alert stays in the verification queue.
+- **Evasion resistance:** delayed attack stages, injected noise alerts, and renamed hosts/entities do not split or hide a campaign, because grouping uses provenance and stage order, not names or time windows.
+- **Provenance-free verification:** alert-only clusters with no causal support are marked for verification.
+- **Feedback poisoning bounds:** wrong analyst feedback cannot collapse sensor sensitivity below 0.05 or raise the false-positive rate above 0.5.
+- **Scale regression:** 5,000 events fit and analyze within a generous time budget.
 
 ## Responsible use
 

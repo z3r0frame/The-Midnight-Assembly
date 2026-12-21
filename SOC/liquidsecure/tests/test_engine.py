@@ -29,7 +29,7 @@ class PipelineTests(unittest.TestCase):
         self.assertGreater(len(result.incidents), 0)
         for incident in result.incidents:
             if incident.detected:
-                self.assertGreaterEqual(incident.risk_score, threshold)
+                self.assertGreater(incident.risk_score, threshold)
             self.assertGreaterEqual(incident.probability_interval[0], 0.0)
             self.assertLessEqual(incident.probability_interval[1], 1.0)
             self.assertLessEqual(len(incident.nodes), EngineConfig().max_chain_nodes)

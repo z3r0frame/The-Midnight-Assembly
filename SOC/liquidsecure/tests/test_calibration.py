@@ -4,6 +4,7 @@ from liquidsecure.calibration import (
     attack_detection_power,
     conformal_quantile,
     mean_interval_width,
+    min_calibration_samples,
     stability_stats,
     threshold_for_fpr,
 )
@@ -20,7 +21,22 @@ class ConformalTests(unittest.TestCase):
 
     def test_threshold_for_fpr(self):
         scores = [float(i) for i in range(100)]
-        self.assertEqual(threshold_for_fpr(scores, 0.05), 95.0)
+        threshold = threshold_for_fpr(scores, 0.05)
+        self.assertEqual(threshold, 95.0)
+        exceedances = sum(1 for score in scores if score > threshold)
+        self.assertLessEqual(exceedances / len(scores), 0.05)
+
+    def test_threshold_strictly_above_max_for_small_sample(self):
+        threshold = threshold_for_fpr([0.1, 0.2, 0.3, 0.4], 0.05)
+        self.assertGreater(threshold, 0.4)
+        self.assertTrue(threshold < float("inf"))
+
+    def test_min_calibration_samples(self):
+        self.assertEqual(min_calibration_samples(0.05), 19)
+        self.assertEqual(min_calibration_samples(0.1), 9)
+        self.assertEqual(min_calibration_samples(0.5), 1)
+        with self.assertRaises(ValueError):
+            min_calibration_samples(0.0)
 
     def test_validation_errors(self):
         with self.assertRaises(ValueError):

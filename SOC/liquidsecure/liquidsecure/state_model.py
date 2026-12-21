@@ -181,7 +181,8 @@ class HostStateFilter:
         self.posterior: dict[str, float] = {s: (0.95 if s == "Normal" else 0.0125) for s in HMM_STATES}
         self.posterior = _normalize(self.posterior)
 
-    def update(self, observation: str) -> dict[str, float]:
+    def filtered(self, observation: str) -> dict[str, float]:
+        """Forward step from the current posterior without mutating state."""
         if observation not in HOST_OBSERVATIONS:
             observation = "quiet"
         predicted = {s: 0.0 for s in HMM_STATES}
@@ -194,12 +195,23 @@ class HostStateFilter:
             s: predicted[s] * self.emissions[s].get(observation, 1e-4)
             for s in HMM_STATES
         }
-        self.posterior = _normalize(weighted)
+        return _normalize(weighted)
+
+    def peek(self, observation: str) -> dict[str, float]:
+        """Score an observation without changing the filter state."""
+        return self.filtered(observation)
+
+    def update(self, observation: str) -> dict[str, float]:
+        self.posterior = self.filtered(observation)
         return dict(self.posterior)
+
+    @staticmethod
+    def anomaly_from_posterior(posterior: dict[str, float]) -> float:
+        return max(0.0, min(1.0, 1.0 - posterior.get("Normal", 1.0)))
 
     def anomaly_score(self) -> float:
         """Probability mass outside the Normal state."""
-        return max(0.0, min(1.0, 1.0 - self.posterior.get("Normal", 1.0)))
+        return self.anomaly_from_posterior(self.posterior)
 
     def blend_transitions(self, observed: dict[str, dict[str, float]], learning_rate: float = 0.1) -> None:
         """Move transitions toward empirical counts to follow drift."""
@@ -228,15 +240,9 @@ class EndpointStateSystem:
             self.filters[host] = HostStateFilter()
         return self.filters[host]
 
-    def observe(self, event: Event) -> StateObservation:
-        token = event_token(event)
-        surprise = self.markov.surprise_bits(event)
-        markov_anomaly = self.markov.anomaly_score(event)
-        host_filter = self._filter(event.host)
-        posterior = host_filter.update(observation_for_action(event.action))
-        hmm_anomaly = host_filter.anomaly_score()
+    def _compose(self, event: Event, posterior: dict[str, float], surprise: float, markov_anomaly: float) -> StateObservation:
+        hmm_anomaly = HostStateFilter.anomaly_from_posterior(posterior)
         anomaly = self.markov_weight * markov_anomaly + (1.0 - self.markov_weight) * hmm_anomaly
-        self.markov.update(event)
         return StateObservation(
             event_id=event.event_id,
             ts=event.ts,
@@ -244,5 +250,22 @@ class EndpointStateSystem:
             surprise_bits=surprise,
             anomaly_score=max(0.0, min(1.0, anomaly)),
             host_posterior=posterior,
-            token=token,
+            token=event_token(event),
         )
+
+    def score(self, event: Event) -> StateObservation:
+        """Score an event without learning, for held-out and calibration runs."""
+        surprise = self.markov.surprise_bits(event)
+        markov_anomaly = self.markov.anomaly_score(event)
+        host_filter = self._filter(event.host)
+        posterior = host_filter.peek(observation_for_action(event.action))
+        return self._compose(event, posterior, surprise, markov_anomaly)
+
+    def observe(self, event: Event) -> StateObservation:
+        surprise = self.markov.surprise_bits(event)
+        markov_anomaly = self.markov.anomaly_score(event)
+        host_filter = self._filter(event.host)
+        posterior = host_filter.update(observation_for_action(event.action))
+        observation = self._compose(event, posterior, surprise, markov_anomaly)
+        self.markov.update(event)
+        return observation
