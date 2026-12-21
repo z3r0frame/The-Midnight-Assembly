@@ -6,6 +6,7 @@ import argparse
 import json
 
 from .calibration import stability_stats
+from .emulation import run_emulation, technique_names
 from .engine import LiquidSecureEngine
 from .evaluation import evaluate
 from .synthetic import generate_scenario
@@ -92,6 +93,31 @@ def run_benchmark(seeds: int) -> int:
     return 0
 
 
+def run_emulation_command(as_json: bool) -> int:
+    report = run_emulation(seed=1)
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return 0
+    names = technique_names()
+    print("LiquidSecure ATT&CK emulation coverage (lab-only, in-process)")
+    for variant, result in report.items():
+        covered = result["techniques_covered"]
+        total = result["techniques_total"]
+        gap = ""
+        if result["expected_gap"]:
+            found = "found" if result["expected_gap_found"] else "not found"
+            gap = f" | expected gap {result['expected_gap']} {found}"
+        print(
+            f"  {variant}: coverage {covered}/{total} "
+            f"false_incidents={result['false_positive_incidents']} "
+            f"detected_incidents={result['detected_incidents']}{gap}"
+        )
+        for technique_id, was_covered in result["per_technique"].items():
+            if not was_covered:
+                print(f"      missed: {technique_id} {names.get(technique_id, '')}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="liquidsecure",
@@ -103,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     demo.add_argument("--json", action="store_true")
     benchmark = subparsers.add_parser("benchmark", help="run across seeds and report stability")
     benchmark.add_argument("--seeds", type=int, default=5)
+    emulation = subparsers.add_parser("emulation", help="run the lab-only ATT&CK emulation coverage suite")
+    emulation.add_argument("--json", action="store_true")
     return parser
 
 
@@ -113,5 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_demo(args.seed, args.json)
     if args.command == "benchmark":
         return run_benchmark(args.seeds)
+    if args.command == "emulation":
+        return run_emulation_command(args.json)
     parser.print_help()
     return 0

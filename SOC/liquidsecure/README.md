@@ -12,6 +12,8 @@ LiquidSecure has four layers:
 2. **Bayesian correlation** (`bayesian.py`). Kill-chain stages form a noisy-OR Bayesian attack graph. Each stage has a leak (background) probability and parent weights. A sensor observation is a separate likelihood node with its own sensitivity and false-positive rate, so a noisy or missed sensor does not silently corrupt the hidden state. Exact inference is used for small graphs and likelihood weighting for large graphs. A reliability tracker can blend sensor parameters with analyst feedback.
 3. **Incident mapping** (`provenance.py`, `correlation.py`). Events form a provenance graph of causal information flow. Alerts that touch the same causal component join one incident. Each incident gets stage posteriors, a risk score, a compact causal chain (at most 100 nodes), a counterfactual explanation of the strongest evidence, and a check for missing middle steps.
 4. **Fixes for known blind spots** (`dependence.py`, `calibration.py`, `drift.py`). The engine reports a probability interval under unknown dependence between sensors instead of one overconfident noisy-OR point. It reports a verification queue when uncertainty is too wide. Thresholds are calibrated on benign data only. A Page-Hinkley-style detector flags drift and the transition model supports forgetting.
+5. **Real log ingestion** (`ingest.py`). Parsers convert Linux auditd lines, auth.log sshd/sudo lines, Sysmon XML, Windows Security EVTX XML, Snort alerts, LANL labelled auth rows, DARPA TC CDM JSON records, and PIDSMaker provenance rows into `Event`/`Alert` objects.
+6. **Lab emulation and compliance tests** (`emulation.py`, `tests/test_emulation.py`, `tests/test_compliance.py`). An in-process ATT&CK-mapped technique chain with evasion variants measures behavior-level coverage; compliance tests mirror the Midnight Assembly contribution rules.
 
 All data in the demo is synthetic and generated locally. Detectors never read the ground-truth `label` or `attack_id` fields.
 
@@ -47,6 +49,22 @@ Run the multi-seed stability benchmark:
 python -m liquidsecure benchmark --seeds 5
 ```
 
+Run the lab-only ATT&CK emulation coverage suite:
+
+```bash
+python -m liquidsecure emulation
+python -m liquidsecure emulation --json
+```
+
+Convert real logs into events with `liquidsecure.ingest`:
+
+```python
+from liquidsecure.ingest import parse_auth_log, parse_sysmon_xml
+
+events = parse_auth_log(open("auth.log", encoding="utf-8").read())
+sysmon_events = parse_sysmon_xml(open("sysmon.xml", encoding="utf-8").read())
+```
+
 Use it as a library:
 
 ```python
@@ -74,7 +92,7 @@ for incident in result.incidents[:3]:
 | Graph-level alerts bury analysts | Compact chains capped at 100 nodes and per-stage evidence explanations |
 | Complex models can hide weak rigor | Threshold-free `attack_detection_power` and run-to-run stability stats from `evaluation.py` |
 
-See `docs/RESEARCH.md` for the source papers and the reasoning behind each choice.
+See `docs/RESEARCH.md` for the source papers and the reasoning behind each choice, and `docs/VALIDATION_REPORT.md` for public-data, emulation, and compliance results.
 
 ## Evaluation
 
@@ -89,6 +107,17 @@ The test suite follows research-based validation practice:
 - **Provenance-free verification:** alert-only clusters with no causal support are marked for verification.
 - **Feedback poisoning bounds:** wrong analyst feedback cannot collapse sensor sensitivity below 0.05 or raise the false-positive rate above 0.5.
 - **Scale regression:** 5,000 events fit and analyze within a generous time budget.
+
+## Validation beyond synthetic lab data
+
+`docs/VALIDATION_REPORT.md` records local tests on public sources:
+
+- LogTriage paired real-format log samples (auditd, auth.log, Sysmon XML, EVTX XML): anomaly AUC 0.87 to 1.00 on small samples.
+- LANL labelled authentication sample (252 attack rows, 34,643 benign rows): attack events scored higher, AUC 0.770.
+- DARPA TC E3 CADETS day 1 (162,227 provenance events): parsed in 0.57 s; no labels were present, so no accuracy claim.
+- Lab ATT&CK emulation: 8/8 techniques covered in baseline, delayed, noise-flood, and renamed variants; a missing alert was reported as a coverage gap.
+
+These are small or narrow samples. They are not field accuracy estimates. Raw data is not stored in this repository.
 
 ## Responsible use
 
