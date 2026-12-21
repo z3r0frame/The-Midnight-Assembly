@@ -130,9 +130,13 @@ Result: all pass.
 
 The repository has no `.github` workflows, and PR #1 has no check runs or bot
 comments. The contribution guide says an external bot grades new pull
-requests. This report is updated in the commit message context with the
-result of opening a test pull request; see the PR conversation for any bot
-response. Local replication of the documented checks passes (section 6).
+requests. A test pull request (PR #2, branch `validation/liquidsecure`) was
+opened with only `SOC/liquidsecure/` changes. It was watched for about 40
+seconds. No grading bot comment, review, or check appeared. The only check
+was `github-advanced-security` (GitHub Actions app), which completed with
+success. The external grading bot therefore appears not to be configured on
+this repository at the time of this test. The documented scoring rules were
+replicated locally in `tests/test_compliance.py` and pass (section 6).
 
 ## Data attribution and licenses
 
