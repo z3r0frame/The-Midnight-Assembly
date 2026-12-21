@@ -92,7 +92,7 @@ for incident in result.incidents[:3]:
 | Graph-level alerts bury analysts | Compact chains capped at 100 nodes and per-stage evidence explanations |
 | Complex models can hide weak rigor | Threshold-free `attack_detection_power` and run-to-run stability stats from `evaluation.py` |
 
-See `docs/RESEARCH.md` for the source papers and the reasoning behind each choice, and `docs/VALIDATION_REPORT.md` for public-data, emulation, and compliance results.
+See `docs/RESEARCH.md` for the source papers and the reasoning behind each choice, `docs/VALIDATION_REPORT.md` for public-data, emulation, and compliance results, and `docs/PENETRATION_TEST.md` for the local input-hardening test.
 
 ## Evaluation
 

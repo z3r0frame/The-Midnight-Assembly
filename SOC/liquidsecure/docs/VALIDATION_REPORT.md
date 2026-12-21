@@ -8,7 +8,7 @@ done locally. No third-party raw data is redistributed in this repository.
 
 Command: `python -m unittest discover -s tests`
 
-Result: **123 tests passed** in about 1.7 seconds. This includes:
+Result: **131 tests passed** in about 1.8 seconds. This includes:
 
 - original unit and pipeline tests (state models, Bayesian graph, calibration,
   provenance, correlation, engine),
@@ -16,7 +16,9 @@ Result: **123 tests passed** in about 1.7 seconds. This includes:
   poisoning bounds, scale),
 - ingestion parser tests with synthetic fixtures in real log formats,
 - lab emulation coverage tests,
-- compliance and repository hygiene tests.
+- compliance and repository hygiene tests,
+- input hardening tests for the penetration test findings
+  (`docs/PENETRATION_TEST.md`).
 
 ## 2. Real-format log corpus (LogTriage security-log-samples)
 
@@ -157,6 +159,16 @@ covers each fix:
 - CWE-693 (learning): analysis no longer trains the endpoint model by default.
   Even with `update_models=True`, events that touch alert entities are not
   learned.
+
+## 9. Penetration test
+
+A local open-box test of the ingest path and engine is recorded in
+`docs/PENETRATION_TEST.md`. It found and fixed five issues: a quadratic
+regex in auditd field parsing (high), date crashes in auth.log and Snort
+parsers (medium), a LANL bad-row crash (medium), non-finite timestamp
+acceptance (low), and CDM record type and recursion handling (low).
+`tests/test_input_hardening.py` covers each fix. XML entity probes, alert
+floods, and event-volume scaling showed no further weakness.
 
 ## Data attribution and licenses
 

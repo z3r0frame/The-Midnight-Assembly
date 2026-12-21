@@ -15,12 +15,29 @@ The parsers are defensive: a malformed line is skipped, not raised.
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Iterable
 
 from .types import Alert, Event, entity_kind
+
+AUDIT_FIELD = re.compile(
+    r"(?<![\w-])([\w-]+)=(\"[^\"]*\"|'[^']*'|\([^)]*\)|\S+)"
+)
+AUDIT_MSG_FIELD = re.compile(r"(?<![\w-])(\w+)=(\"[^\"]*\"|\S+)")
+
+
+def _finite_float(value: object, fallback: float = 0.0) -> float:
+    """Convert to a finite float, or return the fallback on bad input."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(number):
+        return fallback
+    return number
 
 MONTHS = {m: i for i, m in enumerate(
     "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), start=1
@@ -66,8 +83,11 @@ def _iso_epoch(value: str, fallback: float) -> float:
         parsed = datetime.fromisoformat(cleaned)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.timestamp()
-    except ValueError:
+        stamp = parsed.timestamp()
+        if not math.isfinite(stamp):
+            return fallback
+        return stamp
+    except (ValueError, OverflowError, OSError):
         return fallback
 
 
@@ -223,13 +243,15 @@ def parse_evtx_xml(text: str, default_host: str = "win-host") -> list[Event]:
 
 def _audit_fields(text: str) -> dict[str, str]:
     fields: dict[str, str] = {}
-    for match in re.finditer(r"(\w[\w-]*)=(\"[^\"]*\"|'[^']*'|\([^)]*\)|\S+)", text):
+    # The lookbehind makes the scan linear: a long token without '=' is
+    # tried once, not from every position (which was quadratic).
+    for match in AUDIT_FIELD.finditer(text):
         key = match.group(1)
         value = match.group(2).strip("\"'")
         fields.setdefault(key, value)
     inner = re.search(r"msg='(.*)'", text)
     if inner:
-        for match in re.finditer(r"(\w+)=(\"[^\"]*\"|\S+)", inner.group(1)):
+        for match in AUDIT_MSG_FIELD.finditer(inner.group(1)):
             fields.setdefault(match.group(1), match.group(2).strip("\"'"))
     return fields
 
@@ -325,8 +347,13 @@ def parse_auth_log(text: str, default_host: str = "linux-host", year: int = 2024
         if not match:
             continue
         mon, day, hour, minute, second, host_field, process, message = match.groups()
-        month = MONTHS.get(mon, 1)
-        ts = datetime(year, month, int(day), int(hour), int(minute), int(second), tzinfo=timezone.utc).timestamp()
+        month = MONTHS.get(mon)
+        if month is None:
+            continue
+        try:
+            ts = datetime(year, month, int(day), int(hour), int(minute), int(second), tzinfo=timezone.utc).timestamp()
+        except (ValueError, OverflowError, OSError):
+            continue
         host = host_field.split(".")[0].lower() or default_host
         failed = re.search(r"Failed password for (?:invalid user )?(\S+) from (\S+)", message)
         invalid = re.search(r"Invalid user (\S+) from (\S+)", message)
@@ -369,7 +396,10 @@ def parse_snort_alerts(text: str, year: int = 2024) -> list[Alert]:
         if not match:
             continue
         mon, day, hour, minute, second, sid, rule, src_ip, src_port, dst_ip, dst_port = match.groups()
-        ts = datetime(year, int(mon), int(day), int(hour), int(minute), int(second), tzinfo=timezone.utc).timestamp()
+        try:
+            ts = datetime(year, int(mon), int(day), int(hour), int(minute), int(second), tzinfo=timezone.utc).timestamp()
+        except (ValueError, OverflowError, OSError):
+            continue
         priority = re.search(r"\[Priority:\s*(\d+)\]", line)
         prio = int(priority.group(1)) if priority else 3
         severity = {1: 0.9, 2: 0.7, 3: 0.5}.get(prio, 0.3)
@@ -407,9 +437,14 @@ def parse_lanl_rows(rows: Iterable[dict]) -> list[Event]:
         auth = str(row.get("auth_type", "unknown")).lower()
         success = str(row.get("success", "Success")).lower()
         operation = str(row.get("operation", "LogOn")).lower()
-        ts_raw = float(row.get("timestamp_rec", counter.n) or counter.n)
+        ts_raw = _finite_float(row.get("timestamp_rec", counter.n) or counter.n, float("nan"))
+        if math.isnan(ts_raw):
+            continue
         ts = ts_raw / 1e9 if ts_raw > 1e17 else ts_raw
-        label_value = int(row.get("label", 0) or 0)
+        try:
+            label_value = int(row.get("label", 0) or 0)
+        except (TypeError, ValueError):
+            continue
         action = f"{operation}_{logon}_{auth}_{success}"
         events.append(
             Event(
@@ -469,7 +504,9 @@ def parse_cdm_json_lines(text: str) -> list[Event]:
             continue
         try:
             record = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict):
             continue
         datum = record.get("datum", record)
         if not isinstance(datum, dict) or not datum:
@@ -480,17 +517,20 @@ def parse_cdm_json_lines(text: str) -> list[Event]:
         if not isinstance(body, dict):
             continue
         records.append({"type": type_name, "body": body, "source": record.get("source", "")})
-        uuid = _cdm_value(body.get("uuid"))
-        props = body.get("properties") or (body.get("baseObject") or {}).get("properties") or body
-        if type_name == "Subject" and uuid:
-            path = _cdm_prop(props, "path", "cmd") or _cdm_prop(body, "properties", "path")
-            subjects[uuid] = path
-        elif type_name == "FileObject" and uuid:
-            files[uuid] = _cdm_prop(props, "path", "filename")
-        elif type_name == "NetFlowObject" and uuid:
-            address = _cdm_prop(props, "remoteAddress")
-            port = _cdm_prop(props, "remotePort")
-            netflows[uuid] = f"{address}:{port}"
+        try:
+            uuid = _cdm_value(body.get("uuid"))
+            props = body.get("properties") or (body.get("baseObject") or {}).get("properties") or body
+            if type_name == "Subject" and uuid:
+                path = _cdm_prop(props, "path", "cmd") or _cdm_prop(body, "properties", "path")
+                subjects[uuid] = path
+            elif type_name == "FileObject" and uuid:
+                files[uuid] = _cdm_prop(props, "path", "filename")
+            elif type_name == "NetFlowObject" and uuid:
+                address = _cdm_prop(props, "remoteAddress")
+                port = _cdm_prop(props, "remotePort")
+                netflows[uuid] = f"{address}:{port}"
+        except (RecursionError, AttributeError):
+            continue
 
     events: list[Event] = []
     counter = _Counter()
@@ -523,7 +563,7 @@ def parse_cdm_json_lines(text: str) -> list[Event]:
             sensor = "auth"
         else:
             sensor = "edr"
-        ts_raw = float(body.get("timestampNanos", 0) or 0)
+        ts_raw = _finite_float(body.get("timestampNanos", 0) or 0, 0.0)
         ts = ts_raw / 1e9 if ts_raw > 1e15 else ts_raw
         host = (body.get("hostId") or record.get("source") or "cdm-host")
         host = str(host).split(":")[-1].lower() if ":" in str(host) else str(host).lower()
@@ -549,7 +589,7 @@ def parse_provenance_rows(rows: Iterable[dict]) -> list[Event]:
         src = str(row.get("src_node", "unknown"))
         dst = str(row.get("dst_node", "unknown"))
         action = str(row.get("operation", "unknown")).lower().replace("event_", "")
-        ts_raw = float(row.get("timestamp_rec", 0) or 0)
+        ts_raw = _finite_float(row.get("timestamp_rec", 0) or 0, 0.0)
         ts = ts_raw / 1e9 if ts_raw > 1e15 else ts_raw
         if action in {"connect", "sendto", "recvfrom", "accept", "bind"}:
             sensor = "net"
