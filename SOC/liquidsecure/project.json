@@ -1,0 +1,18 @@
+{
+  "name": "LiquidSecure",
+  "description": "An SOC incident correlation engine that models endpoints as state systems, scores behavior with Markov and hidden-Markov models, and maps multi-stage incidents with Bayesian attack graphs, causal provenance chains, and calibrated uncertainty.",
+  "author": "z3r0frame",
+  "github": "z3r0frame",
+  "discord": "z3r0frame",
+  "category": "SOC",
+  "tags": [
+    "python",
+    "soc",
+    "incident-correlation",
+    "bayesian-network",
+    "state-modeling",
+    "hidden-markov-model",
+    "provenance",
+    "anomaly-detection"
+  ]
+}

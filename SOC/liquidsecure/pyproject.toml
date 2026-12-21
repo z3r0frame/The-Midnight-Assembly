@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liquidsecure"
+version = "0.1.0"
+description = "SOC incident correlation with endpoint state models and Bayesian attack graphs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "z3r0frame" }]
+dependencies = []
+
+[project.scripts]
+liquidsecure = "liquidsecure.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["liquidsecure*"]
