@@ -86,6 +86,58 @@ class InputHardeningTests(unittest.TestCase):
             '<EventData><Data Name="Image">cmd.exe</Data></EventData></Event>'
         )
         self.assertEqual(parse_sysmon_xml(xxe), [])
+        internal = (
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE foo [<!ENTITY a "x"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+            "<Event><System><EventID>1</EventID><Computer>&b;</Computer></System>"
+            '<EventData><Data Name="Image">&b;</Data></EventData></Event>'
+        )
+        self.assertEqual(parse_sysmon_xml(internal), [])
+
+    def test_auditd_non_finite_timestamp_is_skipped(self):
+        line = "type=USER_LOGIN msg=audit(" + "9" * 400 + ":1): acct=root res=success"
+        self.assertEqual(parse_auditd(line), [])
+
+    def test_snort_huge_priority_does_not_crash(self):
+        line = (
+            "01/15-10:00:00.0  [**] [1:1:1] x [**] [Priority: "
+            + "9" * 5000
+            + "] {TCP} 1.1.1.1:1 -> 2.2.2.2:2"
+        )
+        alerts = parse_snort_alerts(line)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0].severity, 0.5)
+
+    def test_cdm_huge_numbers_and_deep_event_subject(self):
+        huge_int = "9" * 400
+        text = (
+            '{"datum":{"x.Event":{"uuid":"E1","type":"EVENT_READ","timestampNanos":'
+            + huge_int
+            + "}}}\n"
+            + '{"datum":{"x.Event":{"uuid":"E2","type":"EVENT_READ","subject":'
+            + '{"a":' * 5000
+            + "1"
+            + "}" * 5000
+            + "}}}"
+        )
+        events = parse_cdm_json_lines(text)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0].ts, 0.0)
+        self.assertEqual(events[1].subject, "proc:unknown")
+
+    def test_lanl_infinite_label_and_huge_timestamp_are_skipped(self):
+        rows = [
+            {"src_node": "a", "dst_node": "b", "timestamp_rec": int("9" * 400)},
+            {"src_node": "a", "dst_node": "b", "timestamp_rec": 1, "label": float("inf")},
+            {"src_node": "a", "dst_node": "b", "timestamp_rec": "inf"},
+        ]
+        self.assertEqual(parse_lanl_rows(rows), [])
+
+    def test_provenance_huge_integer_timestamp_is_sanitized(self):
+        rows = [{"src_node": "a", "dst_node": "b", "operation": "x", "timestamp_rec": int("9" * 400)}]
+        events = parse_provenance_rows(rows)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].ts, 0.0)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ def _finite_float(value: object, fallback: float = 0.0) -> float:
     """Convert to a finite float, or return the fallback on bad input."""
     try:
         number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return fallback
     if not math.isfinite(number):
         return fallback
@@ -91,9 +91,16 @@ def _iso_epoch(value: str, fallback: float) -> float:
         return fallback
 
 
+DTD_PATTERN = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
 def _xml_events(text: str) -> list[tuple[dict[str, str], dict[str, str]]]:
     text = text.strip()
     if not text:
+        return []
+    # Event log XML has no DTD. Reject DTD and entity declarations so entity
+    # expansion or external entity tricks never reach the XML parser.
+    if DTD_PATTERN.search(text):
         return []
     try:
         root = ET.fromstring(text)
@@ -269,7 +276,9 @@ def parse_auditd(text: str, default_host: str = "audit-host") -> list[Event]:
         if not record:
             continue
         record_type, ts_text, serial, rest = record.groups()
-        ts = float(ts_text)
+        ts = _finite_float(ts_text, float("nan"))
+        if math.isnan(ts):
+            continue
         fields = _audit_fields(rest)
         host = default_host
         if record_type in {
@@ -401,7 +410,9 @@ def parse_snort_alerts(text: str, year: int = 2024) -> list[Alert]:
         except (ValueError, OverflowError, OSError):
             continue
         priority = re.search(r"\[Priority:\s*(\d+)\]", line)
-        prio = int(priority.group(1)) if priority else 3
+        prio = 3
+        if priority and len(priority.group(1)) <= 4:
+            prio = int(priority.group(1))
         severity = {1: 0.9, 2: 0.7, 3: 0.5}.get(prio, 0.3)
         lower_rule = rule.lower()
         if "scan" in lower_rule or "nmap" in lower_rule:
@@ -443,7 +454,7 @@ def parse_lanl_rows(rows: Iterable[dict]) -> list[Event]:
         ts = ts_raw / 1e9 if ts_raw > 1e17 else ts_raw
         try:
             label_value = int(row.get("label", 0) or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         action = f"{operation}_{logon}_{auth}_{success}"
         events.append(
@@ -462,11 +473,16 @@ def parse_lanl_rows(rows: Iterable[dict]) -> list[Event]:
     return events
 
 
-def _cdm_value(field) -> str:
+CDM_MAX_DEPTH = 64
+
+
+def _cdm_value(field, _depth: int = 0) -> str:
     """Return the first non-empty string inside a CDM field (often a one-key map)."""
+    if _depth > CDM_MAX_DEPTH:
+        return ""
     if isinstance(field, dict):
         for value in field.values():
-            found = _cdm_value(value)
+            found = _cdm_value(value, _depth + 1)
             if found:
                 return found
         return ""
@@ -475,8 +491,10 @@ def _cdm_value(field) -> str:
     return str(field)
 
 
-def _cdm_prop(props, *names: str) -> str:
+def _cdm_prop(props, *names: str, _depth: int = 0) -> str:
     """Find the first matching property name in a nested CDM property map."""
+    if _depth > CDM_MAX_DEPTH:
+        return ""
     if isinstance(props, dict):
         for name in names:
             if name in props:
@@ -484,7 +502,7 @@ def _cdm_prop(props, *names: str) -> str:
                 if found:
                     return found
         for value in props.values():
-            found = _cdm_prop(value, *names)
+            found = _cdm_prop(value, *names, _depth=_depth + 1)
             if found:
                 return found
     return ""
@@ -539,45 +557,48 @@ def parse_cdm_json_lines(text: str) -> list[Event]:
         body = record["body"]
         if type_name not in {"Event", "Event2"}:
             continue
-        uuid = _cdm_value(body.get("uuid"))
-        event_type = str(body.get("type") or body.get("operation") or "").upper()
-        if not event_type:
-            continue
-        action = event_type.replace("EVENT_", "").lower()
-        subject_id = _cdm_value(body.get("subject"))
-        object_id = _cdm_value(body.get("predicateObject"))
-        object2_id = _cdm_value(body.get("predicateObject2"))
-        subject_path = subjects.get(subject_id, "")
-        subject_name = _base(subject_path) if subject_path else subject_id[:10] or "unknown"
-        if object_id in files:
-            obj = f"file:{_base(files[object_id]) or 'unknown'}"
-        elif object_id in netflows:
-            obj = f"net:{netflows[object_id]}"
-        elif object2_id in files:
-            obj = f"file:{_base(files[object2_id]) or 'unknown'}"
-        else:
-            obj = f"entity:{object_id[:10] or 'unknown'}"
-        if action in {"CONNECT", "SENDTO", "RECVFROM", "ACCEPT", "BIND"}:
-            sensor = "net"
-        elif action in {"CHANGE_PRINCIPAL", "MODIFY_PROCESS"}:
-            sensor = "auth"
-        else:
-            sensor = "edr"
-        ts_raw = _finite_float(body.get("timestampNanos", 0) or 0, 0.0)
-        ts = ts_raw / 1e9 if ts_raw > 1e15 else ts_raw
-        host = (body.get("hostId") or record.get("source") or "cdm-host")
-        host = str(host).split(":")[-1].lower() if ":" in str(host) else str(host).lower()
-        events.append(
-            Event(
-                event_id=uuid or counter.next("CDM"),
-                ts=ts,
-                host=host,
-                subject=f"proc:{subject_name}",
-                action=action,
-                obj=obj,
-                sensor=sensor,
+        try:
+            uuid = _cdm_value(body.get("uuid"))
+            event_type = str(body.get("type") or body.get("operation") or "").upper()
+            if not event_type:
+                continue
+            action = event_type.replace("EVENT_", "").lower()
+            subject_id = _cdm_value(body.get("subject"))
+            object_id = _cdm_value(body.get("predicateObject"))
+            object2_id = _cdm_value(body.get("predicateObject2"))
+            subject_path = subjects.get(subject_id, "")
+            subject_name = _base(subject_path) if subject_path else subject_id[:10] or "unknown"
+            if object_id in files:
+                obj = f"file:{_base(files[object_id]) or 'unknown'}"
+            elif object_id in netflows:
+                obj = f"net:{netflows[object_id]}"
+            elif object2_id in files:
+                obj = f"file:{_base(files[object2_id]) or 'unknown'}"
+            else:
+                obj = f"entity:{object_id[:10] or 'unknown'}"
+            if action in {"CONNECT", "SENDTO", "RECVFROM", "ACCEPT", "BIND"}:
+                sensor = "net"
+            elif action in {"CHANGE_PRINCIPAL", "MODIFY_PROCESS"}:
+                sensor = "auth"
+            else:
+                sensor = "edr"
+            ts_raw = _finite_float(body.get("timestampNanos", 0) or 0, 0.0)
+            ts = ts_raw / 1e9 if ts_raw > 1e15 else ts_raw
+            host = (body.get("hostId") or record.get("source") or "cdm-host")
+            host = str(host).split(":")[-1].lower() if ":" in str(host) else str(host).lower()
+            events.append(
+                Event(
+                    event_id=uuid or counter.next("CDM"),
+                    ts=ts,
+                    host=host,
+                    subject=f"proc:{subject_name}",
+                    action=action,
+                    obj=obj,
+                    sensor=sensor,
+                )
             )
-        )
+        except (RecursionError, AttributeError, TypeError):
+            continue
     return events
 
 

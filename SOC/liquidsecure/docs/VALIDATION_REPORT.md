@@ -8,7 +8,7 @@ done locally. No third-party raw data is redistributed in this repository.
 
 Command: `python -m unittest discover -s tests`
 
-Result: **131 tests passed** in about 1.8 seconds. This includes:
+Result: **136 tests passed** in about 1.8 seconds. This includes:
 
 - original unit and pipeline tests (state models, Bayesian graph, calibration,
   provenance, correlation, engine),
@@ -162,13 +162,20 @@ covers each fix:
 
 ## 9. Penetration test
 
-A local open-box test of the ingest path and engine is recorded in
-`docs/PENETRATION_TEST.md`. It found and fixed five issues: a quadratic
-regex in auditd field parsing (high), date crashes in auth.log and Snort
-parsers (medium), a LANL bad-row crash (medium), non-finite timestamp
-acceptance (low), and CDM record type and recursion handling (low).
-`tests/test_input_hardening.py` covers each fix. XML entity probes, alert
-floods, and event-volume scaling showed no further weakness.
+A full local open-box test is recorded in `docs/PENETRATION_TEST.md`.
+Tools: bandit, semgrep, ruff, mypy, vulture, radon, pip-audit, and
+Hypothesis fuzzing, plus custom taint rules and a functional taint check.
+It found and fixed ten issues across two rounds. Round one (commit
+`2aad928`): quadratic auditd regex (high), auth.log/Snort date crashes
+(medium), LANL bad-row crash (medium), non-finite timestamps (low), and
+CDM record shape and recursion handling (low). Round two: huge-number
+overflow crashes in CDM, LANL, and provenance rows (medium), Snort huge
+priority crash (medium), deep CDM event field recursion (medium), XML DTD
+and entity acceptance (hardened), infinite auditd timestamps (low), and
+SHA-1 plus assert use in correlation (low). `tests/test_input_hardening.py`
+covers the fixes. Taint analysis found no path from untrusted log data to
+code, file, network, subprocess, or regex sinks, and detectors never read
+the ground-truth fields.
 
 ## Data attribution and licenses
 

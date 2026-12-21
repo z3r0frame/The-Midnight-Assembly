@@ -102,8 +102,8 @@ class IncidentCorrelator:
             self.sensor_models = dict(self.sensor_models)
 
     def _model_for(self, sensor: str) -> SensorModel:
-        assert self.sensor_models is not None
-        return self.sensor_models.get(sensor, SensorModel(sensor, 0.75, 0.10))
+        models = self.sensor_models or {}
+        return models.get(sensor, SensorModel(sensor, 0.75, 0.10))
 
     def _stage_evidence(self, alerts: list[Alert]) -> dict[str, tuple[float, Alert]]:
         best: dict[str, tuple[float, Alert]] = {}
@@ -257,7 +257,7 @@ class IncidentCorrelator:
         if state_note:
             explanation.append(state_note)
 
-        digest = hashlib.sha1("|".join(sorted(alert.alert_id for alert in cluster_alerts)).encode("utf-8")).hexdigest()[:10]
+        digest = hashlib.sha256("|".join(sorted(alert.alert_id for alert in cluster_alerts)).encode("utf-8")).hexdigest()[:16]
         incident_id = f"INC-{digest.upper()}"
 
         interval_lo, interval_hi = probability_interval
