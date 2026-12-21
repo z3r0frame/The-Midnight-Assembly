@@ -30,13 +30,35 @@ class ProvenanceGraph:
         self._adj: dict[str, set[str]] = defaultdict(set)
 
     @staticmethod
+    def _shared_entity(entity: str) -> bool:
+        """Return True when an entity can link activity across hosts.
+
+        User identities are global. Network endpoints are global when they
+        name a concrete target; CIDR ranges such as ``net:10.0.0.0/24`` stay
+        host-scoped because many unrelated hosts can scan the same range.
+        """
+        kind = entity_kind(entity)
+        if kind == "user":
+            return True
+        if kind == "net":
+            target = entity.split(":", 1)[1] if ":" in entity else ""
+            return bool(target) and "/" not in target
+        return False
+
+    @staticmethod
     def node_id(host: str, entity: str) -> str:
+        if ProvenanceGraph._shared_entity(entity):
+            return f"shared|{entity}"
         return f"{host}|{entity}"
 
     def ensure_node(self, host: str, entity: str) -> str:
         node = self.node_id(host, entity)
         if node not in self.nodes:
-            self.nodes[node] = {"host": host, "kind": entity_kind(entity)}
+            shared = self._shared_entity(entity)
+            self.nodes[node] = {
+                "host": "shared" if shared else host,
+                "kind": entity_kind(entity),
+            }
         return node
 
     def add_event(self, event: Event) -> ProvenanceEdge:

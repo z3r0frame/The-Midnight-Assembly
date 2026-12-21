@@ -110,10 +110,41 @@ class IncidentCorrelator:
         for alert in alerts:
             if alert.stage not in STAGE_WEIGHTS:
                 continue
-            quality = alert.severity * self._model_for(alert.sensor).sensitivity
+            model = self._model_for(alert.sensor)
+            # Reliable sensors must win over noisy high-severity alerts.
+            quality = alert.severity * model.sensitivity * (1.0 - model.false_positive)
             if alert.stage not in best or quality > best[alert.stage][0]:
                 best[alert.stage] = (quality, alert)
         return best
+
+    @staticmethod
+    def _time_consistent_evidence(
+        best: dict[str, tuple[float, Alert]],
+    ) -> tuple[dict[str, tuple[float, Alert]], list[str]]:
+        """Keep the strongest stage sequence that moves forward in time.
+
+        Stages follow kill-chain order, so their alerts must have
+        non-decreasing timestamps. Out-of-order alerts are removed from the
+        evidence so a reverse chain cannot score like a real one.
+        """
+        stages = [stage for stage in KILL_CHAIN if stage in best]
+        if len(stages) <= 1:
+            return dict(best), []
+        # Dynamic programming: longest time-ordered subsequence of stages,
+        # breaking ties by total alert quality.
+        dp: list[tuple[int, float, list[int]]] = []
+        for i, stage in enumerate(stages):
+            chosen = (1, best[stage][0], [i])
+            for j in range(i):
+                if best[stages[j]][1].ts <= best[stage][1].ts:
+                    candidate = (dp[j][0] + 1, dp[j][1] + best[stage][0], dp[j][2] + [i])
+                    if candidate[:2] > chosen[:2]:
+                        chosen = candidate
+            dp.append(chosen)
+        winner = max(dp, key=lambda entry: (entry[0], entry[1]))
+        kept = {stages[index] for index in winner[2]}
+        ignored = [stage for stage in stages if stage not in kept]
+        return {stage: best[stage] for stage in stages if stage in kept}, ignored
 
     @staticmethod
     def _risk_score(posterior: dict[str, float]) -> float:
@@ -179,7 +210,8 @@ class IncidentCorrelator:
         state_anomaly_by_host: dict[str, float],
     ) -> Incident:
         hosts = sorted({alert.host for alert in cluster_alerts})
-        best = self._stage_evidence(cluster_alerts)
+        raw_best = self._stage_evidence(cluster_alerts)
+        best, out_of_order = self._time_consistent_evidence(raw_best)
         evidence: dict[str, SensorEvidence] = {}
         for stage, (_quality, alert) in best.items():
             evidence[stage] = SensorEvidence(observed=True, model=self._model_for(alert.sensor))
@@ -208,6 +240,11 @@ class IncidentCorrelator:
         chain.extend(hypothesize_missing_steps(posterior, observed_stages))
 
         explanation: list[str] = []
+        if out_of_order:
+            explanation.append(
+                "Out-of-order stage evidence ignored (timestamps reverse kill-chain order): "
+                + ", ".join(out_of_order)
+            )
         marginal: list[tuple[float, str, str]] = []
         for stage, item in best.items():
             reduced = {name: value for name, value in evidence.items() if name != stage}
@@ -227,6 +264,7 @@ class IncidentCorrelator:
         needs_verification = (
             probability < self.verification_threshold
             or (interval_hi - interval_lo) > self.max_uncertainty_width
+            or bool(out_of_order)
         )
 
         nodes = graph.compact_chain(sorted(seed_nodes), max_nodes=self.max_chain_nodes)

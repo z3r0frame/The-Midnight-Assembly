@@ -8,7 +8,7 @@ done locally. No third-party raw data is redistributed in this repository.
 
 Command: `python -m unittest discover -s tests`
 
-Result: **112 tests passed** in about 1.6 seconds. This includes:
+Result: **123 tests passed** in about 1.7 seconds. This includes:
 
 - original unit and pipeline tests (state models, Bayesian graph, calibration,
   provenance, correlation, engine),
@@ -137,6 +137,26 @@ was `github-advanced-security` (GitHub Actions app), which completed with
 success. The external grading bot therefore appears not to be configured on
 this repository at the time of this test. The documented scoring rules were
 replicated locally in `tests/test_compliance.py` and pass (section 6).
+
+## 8. AI code-scanning fixes
+
+GitHub AI Scan reported six open alerts on `main`. `tests/test_security_fixes.py`
+covers each fix:
+
+- CWE-778 (high): shared user identities and concrete network endpoints now link
+  provenance across hosts, so a multi-host intrusion stays in one incident.
+  CIDR scan ranges stay host-scoped to avoid false merges.
+- CWE-770: the Markov state model now limits entities, transition rows, tokens,
+  and vocabulary size. Scoring unknown entities no longer allocates entries.
+- CWE-682: stage evidence must move forward in time along the kill chain.
+  Out-of-order alerts are removed from the evidence and sent to verification.
+- CWE-778 (medium): stage evidence weights sensor false-positive rate, so a
+  noisy high-severity alert cannot replace a more reliable alert.
+- CWE-693 (threshold): below-threshold incidents are queued for verification
+  and get an explanation line.
+- CWE-693 (learning): analysis no longer trains the endpoint model by default.
+  Even with `update_models=True`, events that touch alert entities are not
+  learned.
 
 ## Data attribution and licenses
 

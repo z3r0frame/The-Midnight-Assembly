@@ -103,14 +103,35 @@ class MarkovStateModel:
     plus a small penalty when the token was never seen for that entity.
     """
 
-    def __init__(self, smoothing: float = 0.05, forgetting: float = 1.0, novelty_bits: float = 3.0) -> None:
+    def __init__(
+        self,
+        smoothing: float = 0.05,
+        forgetting: float = 1.0,
+        novelty_bits: float = 3.0,
+        max_entities: int = 4096,
+        max_rows_per_entity: int = 128,
+        max_tokens_per_entity: int = 512,
+        max_vocab: int = 65536,
+    ) -> None:
         if not 0.0 < smoothing <= 1.0:
             raise ValueError("smoothing must be in (0, 1]")
         if not 0.0 < forgetting <= 1.0:
             raise ValueError("forgetting must be in (0, 1]")
+        for name, value in (
+            ("max_entities", max_entities),
+            ("max_rows_per_entity", max_rows_per_entity),
+            ("max_tokens_per_entity", max_tokens_per_entity),
+            ("max_vocab", max_vocab),
+        ):
+            if value < 1:
+                raise ValueError(f"{name} must be positive")
         self.smoothing = smoothing
         self.forgetting = forgetting
         self.novelty_bits = novelty_bits
+        self.max_entities = max_entities
+        self.max_rows_per_entity = max_rows_per_entity
+        self.max_tokens_per_entity = max_tokens_per_entity
+        self.max_vocab = max_vocab
         self._counts: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
         self._totals: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         self._last: dict[str, str] = {}
@@ -125,8 +146,10 @@ class MarkovStateModel:
         key = self._key(event)
         token = event_token(event)
         prev = self._last.get(key, "<START>")
-        row = self._counts[key].get(prev, {})
-        total = self._totals[key].get(prev, 0.0)
+        rows = self._counts.get(key)
+        row = rows.get(prev, {}) if rows else {}
+        totals = self._totals.get(key)
+        total = totals.get(prev, 0.0) if totals else 0.0
         vocab_size = max(len(self._vocab), 2)
         count = float(row.get(token, 0.0))
         return (count + self.smoothing) / (total + self.smoothing * vocab_size)
@@ -136,7 +159,8 @@ class MarkovStateModel:
         token = event_token(event)
         prob = self.transition_probability(event)
         bits = -math.log2(max(prob, 1e-12))
-        if token not in self._seen_tokens[key]:
+        seen = self._seen_tokens.get(key)
+        if seen is None or token not in seen:
             bits += self.novelty_bits
         return min(bits, 16.0)
 
@@ -144,22 +168,45 @@ class MarkovStateModel:
         """Map surprise bits to a bounded score in [0, 1)."""
         return 1.0 - math.exp(-self.surprise_bits(event) / 4.0)
 
+    def _evict_entity(self, key: str) -> None:
+        self._counts.pop(key, None)
+        self._totals.pop(key, None)
+        self._last.pop(key, None)
+        self._seen_tokens.pop(key, None)
+
     def update(self, event: Event) -> None:
         key = self._key(event)
         token = event_token(event)
         prev = self._last.get(key, "<START>")
+        if key not in self._counts and len(self._counts) >= self.max_entities:
+            self._evict_entity(next(iter(self._counts)))
         if self.forgetting < 1.0:
             rows = self._counts[key]
             for prev_token, row in rows.items():
                 for tok in list(row):
                     row[tok] *= self.forgetting
                 self._totals[key][prev_token] *= self.forgetting
-        row = self._counts[key][prev]
+        rows = self._counts[key]
+        if prev not in rows:
+            if len(rows) >= self.max_rows_per_entity:
+                oldest_prev = next(iter(rows))
+                del rows[oldest_prev]
+                self._totals[key].pop(oldest_prev, None)
+            rows[prev] = {}
+        row = rows[prev]
+        if token not in row and len(row) >= self.max_tokens_per_entity:
+            del row[next(iter(row))]
         row[token] = row.get(token, 0.0) + 1.0
         self._totals[key][prev] += 1.0
         self._last[key] = token
-        self._seen_tokens[key].add(token)
-        self._vocab.add(token)
+        seen = self._seen_tokens[key]
+        if token not in seen and len(seen) >= self.max_tokens_per_entity:
+            seen.remove(min(seen))
+        seen.add(token)
+        if token not in self._vocab:
+            if len(self._vocab) >= self.max_vocab:
+                self._vocab.remove(min(self._vocab))
+            self._vocab.add(token)
 
     def observe(self, event: Event) -> float:
         """Score the event with the current model, then learn from it."""
@@ -234,9 +281,12 @@ class EndpointStateSystem:
     markov: MarkovStateModel = field(default_factory=MarkovStateModel)
     filters: dict[str, HostStateFilter] = field(default_factory=dict)
     markov_weight: float = 0.5
+    max_host_filters: int = 4096
 
     def _filter(self, host: str) -> HostStateFilter:
         if host not in self.filters:
+            if len(self.filters) >= self.max_host_filters:
+                self.filters.pop(next(iter(self.filters)))
             self.filters[host] = HostStateFilter()
         return self.filters[host]
 

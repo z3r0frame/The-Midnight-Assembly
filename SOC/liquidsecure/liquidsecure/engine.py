@@ -77,14 +77,29 @@ class LiquidSecureEngine:
         self,
         events: list[Event],
         alerts: list[Alert],
-        update_models: bool = True,
+        update_models: bool = False,
     ) -> AnalysisResult:
+        """Score events and correlate alerts.
+
+        Learning during analysis is off by default so an attacker cannot
+        train the endpoint model with repeated activity. Pass
+        ``update_models=True`` only for a batch verified as benign; events
+        that touch alert entities are never learned, even then.
+        """
         ordered = sorted(events, key=lambda item: item.ts)
         graph = ProvenanceGraph()
         observations: list[StateObservation] = []
+        alert_entities: set[tuple[str, str]] = set()
+        for alert in alerts:
+            alert_entities.add((alert.host, alert.subject))
+            alert_entities.add((alert.host, alert.obj))
         for event in ordered:
             graph.add_event(event)
-            if update_models:
+            touches_alert = (event.host, event.subject) in alert_entities or (
+                event.host,
+                event.obj,
+            ) in alert_entities
+            if update_models and not touches_alert:
                 observations.append(self.state.observe(event))
             else:
                 observations.append(self.state.score(event))
@@ -104,13 +119,27 @@ class LiquidSecureEngine:
             threshold=self.threshold,
         )
 
+    @staticmethod
+    def _mark_for_verification(incident: Incident, reason: str) -> None:
+        incident.needs_verification = True
+        if not any(reason.lower() in line.lower() for line in incident.explanation):
+            incident.explanation.append(reason)
+
     def _apply_threshold(self, incidents: list[Incident]) -> None:
         if self.threshold is None:
             for incident in incidents:
                 incident.detected = incident.risk_score > 0.0
+                if not incident.detected:
+                    self._mark_for_verification(
+                        incident, "Below detection threshold; routed to verification queue"
+                    )
             return
         for incident in incidents:
             incident.detected = incident.risk_score > self.threshold
+            if not incident.detected:
+                self._mark_for_verification(
+                    incident, "Below detection threshold; routed to verification queue"
+                )
 
     def record_feedback(self, sensor: str, alert_fired: bool, state_was_true: bool) -> SensorModel:
         """Blend analyst feedback into a sensor reliability model."""
